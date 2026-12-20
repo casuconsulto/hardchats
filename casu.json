@@ -1,0 +1,21 @@
+{
+  "embed": {
+    "web": true,
+    "identity": {
+      "title": "hardchats \u2014 irc",
+      "description": "irc, held open while you're away",
+      "canonical_url": "https://hardchats.casuconsulto.click/",
+      "image": "https://hardchats.casuconsulto.click/og-image.png",
+      "image_alt": "hardchats \u2014 irc, held open while you're away",
+      "twitter_card": "summary_large_image",
+      "theme_color": "#050505",
+      "favicon": "/icon-192.png",
+      "manifest": "/manifest.webmanifest"
+    },
+    "image_asset": "og-image.png",
+    "applies_to": [
+      "hardchats",
+      "hardchats-relay"
+    ]
+  }
+}
