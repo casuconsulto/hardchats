@@ -92,6 +92,7 @@ function config() {
   return {
     upstream: (process.env.HARNESS_UPSTREAM_URL || 'http://127.0.0.1:8085').replace(/\/$/, ''),
     user: process.env.HARNESS_USER || 'oz',
+    upstreamToken: (process.env.HARNESS_API_TOKEN || '').trim(),
     maxBody: envInt('HARNESS_MAX_BODY_BYTES', 262144),
     maxTokensCap: envInt('HARNESS_MAX_TOKENS_CAP', 4096),
     ratePerMin: envInt('HARNESS_RATE_PER_MIN', 6),
@@ -206,6 +207,7 @@ function upstreamHeaders(req, cfg) {
     'X-Harness-Client': 'casu-deck-prompt',
     'X-Harness-User': cfg.user,
   };
+  if (cfg.upstreamToken) headers['Authorization'] = 'Bearer ' + cfg.upstreamToken;
   const cls = String(req.headers['x-prompt-routing-class'] || '').toLowerCase();
   if (cls === 'decision' || cls === 'chat' || cls === 'tool') {
     headers['X-Harness-Routing-Class'] = cls;
