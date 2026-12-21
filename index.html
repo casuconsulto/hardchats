@@ -226,6 +226,7 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
       <button id="passkeyEnrollBtn" type="button">enroll passkey</button>
       <span id="passkeyStatus" class="note">passkey: checking…</span>
     </div>
+    <p class="note">one synced passkey works across devices — on desktop, choose the phone / qr option if this device has none. a platform-bound passkey that never synced will not appear on your phone; enroll once from the phone and that synced one covers everywhere.</p>
     <p class="note">a theme is a whole look — the font follows it unless you lock one, and the palette is the color scheme inside it, remembered per theme. the selector is the shared casuconsulto.click one, so your pick is remembered across the whole site; fonts stay self-hosted here. the symbols font sits behind every other font, so nerd glyphs render in any of them.</p>
   </div>
 
@@ -259,6 +260,7 @@ try{var d=document.documentElement;if(document.cookie.indexOf('casu-theme=')<0){
       <p id="loginError" class="error" role="alert" hidden>wrong passcode.</p>
     </form>
     <p class="hint">the passcode lives in the server env as <code>BOUNCER_UI_PASSCODE_HASH</code>. nothing here is stored in the browser except the session cookie.</p>
+    <p class="hint">passkey not showing on your phone? a desktop passkey that never synced is platform-bound and cannot appear there — sign in with the passcode on the phone and enroll once from the phone (synced); that one passkey then works everywhere, no per-device enrollment.</p>
     <noscript><p class="error">this client needs javascript — the log, the polling, and the composer are all client-side. the api underneath is plain https + json.</p></noscript>
   </section>
 

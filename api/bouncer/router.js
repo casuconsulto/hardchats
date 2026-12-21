@@ -36,8 +36,10 @@ const HANDLERS = {
   'push-subscribe': require('./_push-subscribe'),
   'push-unsubscribe': require('./_push-unsubscribe'),
   // passkey ceremony + registry live in bownser (rp
-  // hardchats.casuconsulto.click); this only adopts the minted
-  // session as the ui cookie. see _passkey-session.js.
+  // hardchats.casuconsulto.click, compat for the enrolled
+  // credential; cross-device shape forced in app.js — see
+  // _passkey-session.js). this only adopts the minted session
+  // as the ui cookie.
   'passkey-session': require('./_passkey-session'),
 };
 

@@ -3086,9 +3086,21 @@ logoutBtn.addEventListener('click', async () => {
 // everywhere a passcode is required, passcode stays fallback).
 // one design for irc (dec 18 audit): ceremony + credential registry
 // live in bownser only (api.casuconsulto.click/bownser/auth/passkey/*,
-// rp_id hardchats.casuconsulto.click — the narrowest binding; the
-// preview host cannot run ceremonies, passcode is the fallback
-// there). this client talks to bownser directly (its cors allowlist
+// rp_id hardchats.casuconsulto.click; the preview host cannot run
+// ceremonies, passcode is the fallback there). rp compat (dec 20
+// 2026, oz passkey rule): the apex casuconsulto.click is the target
+// rp for every surface, but the credential already enrolled here is
+// bound to hardchats.casuconsulto.click and a credential for one rp
+// cannot answer another — migrating rp in bownser would break it
+// and force re-enroll, so this client keeps the server-issued rp
+// (compat) and fixes the cross-device shape around it: residentKey
+// required + transports [internal, hybrid] forced end-to-end below,
+// whatever the server options say, so desktop always offers the
+// phone-qr path and new enrollments are discoverable/synced. a
+// platform-bound non-synced desktop passkey still will not appear
+// on the phone — the copy says enroll once from the phone with a
+// synced provider; no per-device enrollment beyond that.
+// this client talks to bownser directly (its cors allowlist
 // covers this origin); after a login assertion bownser mints the
 // same session-token family this api signs, and /passkey/session
 // adopts it as the ui cookie. enroll/status are gated by a live
@@ -3110,6 +3122,17 @@ function bufToB64url(buf) {
   let bin = '';
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+// cross-device transports, always (oz dec 20 2026): internal =
+// this device, hybrid = phone qr / cable. dropping hybrid (the old
+// allow/exclude mapping did) is why a desktop-enrolled passkey
+// never showed as a phone option.
+function passkeyTransports(t) {
+  const out = ['internal', 'hybrid'];
+  for (const x of (Array.isArray(t) ? t : [])) {
+    if (typeof x === 'string' && !out.includes(x)) out.push(x);
+  }
+  return out;
 }
 function passkeySupported() {
   return Boolean(window.PublicKeyCredential && navigator.credentials);
@@ -3176,6 +3199,7 @@ if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', async () => {
         rpId: data.rp_id,
         allowCredentials: data.allow_credentials.map((c) => ({
           type: 'public-key', id: b64urlToBuf(c.id),
+          transports: passkeyTransports(c.transports),
         })),
         timeout: data.timeout,
         userVerification: data.user_verification || 'required',
@@ -3205,7 +3229,11 @@ if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', async () => {
     current = null;
     bootstrap();
   } catch {
-    loginError.textContent = 'passkey login failed — passcode still works.';
+    loginError.textContent = 'passkey login failed — passcode still ' +
+      'works. if your passkey was enrolled on desktop and never ' +
+      'synced, it will not appear on your phone: sign in with the ' +
+      'passcode there and enroll once from the phone (synced), ' +
+      'then that one passkey works everywhere.';
     loginError.hidden = false;
   } finally {
     passkeyLoginBtn.disabled = false;
@@ -3236,9 +3264,14 @@ if (passkeyEnrollBtn) passkeyEnrollBtn.addEventListener('click', async () => {
         attestation: data.attestation || 'none',
         excludeCredentials: (data.exclude_credentials || []).map((c) => ({
           type: 'public-key', id: b64urlToBuf(c.id),
+          transports: passkeyTransports(c.transports),
         })),
         authenticatorSelection: {
-          residentKey: sel.resident_key || 'preferred',
+          // required, not the server's preferred: discoverable /
+          // synced is the whole point (oz dec 20 2026). sel kept
+          // for user_verification only.
+          residentKey: 'required',
+          requireResidentKey: true,
           userVerification: sel.user_verification || 'required',
         },
       },
@@ -3250,10 +3283,21 @@ if (passkeyEnrollBtn) passkeyEnrollBtn.addEventListener('click', async () => {
         credential_id: bufToB64url(cred.rawId),
         attestation_object: bufToB64url(cred.response.attestationObject),
         client_data_json: bufToB64url(cred.response.clientDataJSON),
+        // preserve transports end-to-end for the registry, unioned
+        // with the cross-device pair (server may ignore until it
+        // stores them; the login mapping above unions regardless).
+        transports: passkeyTransports(
+          cred.response.getTransports
+            ? (() => { try { return cred.response.getTransports(); }
+                       catch { return []; } })()
+            : []),
       }),
     });
     if (!res2.ok || !out || !out.ok) throw new Error('enroll refused');
-    if (passkeyStatus) passkeyStatus.textContent = 'passkey: enrolled';
+    if (passkeyStatus) passkeyStatus.textContent =
+      'passkey: enrolled — one synced passkey works across devices; ' +
+      'no per-device enrollment (a non-synced desktop passkey is ' +
+      'the exception: enroll once from the phone instead)';
     refreshPasskeyUi();
   } catch {
     if (passkeyStatus) passkeyStatus.textContent = 'passkey: enrollment failed — passcode unchanged';

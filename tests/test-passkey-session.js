@@ -114,6 +114,30 @@ function bownserToken(exp, user) {
     !app.includes('/passkey/login-options') &&
     !app.includes('/passkey/register'));
 
+  // cross-device shape (oz dec 20 2026): residentKey required,
+  // transports [internal, hybrid] on allow + exclude + enroll
+  // body, honest non-synced copy, no preferred anywhere.
+  check('app residentKey required',
+    app.includes("residentKey: 'required'") &&
+    app.includes('requireResidentKey: true'));
+  check('app no residentKey preferred',
+    !app.includes("resident_key || 'preferred'"));
+  check('app transports union helper',
+    app.includes("const out = ['internal', 'hybrid']"));
+  check('app allow transports',
+    /allowCredentials:[\s\S]{0,200}transports: passkeyTransports/.test(app));
+  check('app exclude transports',
+    /excludeCredentials:[\s\S]{0,200}transports: passkeyTransports/.test(app));
+  check('app enroll sends transports',
+    app.includes('getTransports') &&
+    app.includes('transports: passkeyTransports('));
+  check('app honest non-synced copy',
+    app.includes('never ') && app.includes('enroll once from the phone'));
+  const html = fs.readFileSync(path.join(HC, 'index.html'), 'utf8');
+  check('index honest non-synced copy',
+    html.includes('never synced') &&
+    html.includes('enroll once from the phone'));
+
   const failed = results.filter((r) => !r[1]);
   console.log(results.length - failed.length + '/' + results.length +
     ' passkey-session checks passed');

@@ -7,7 +7,16 @@
 // hardchats.casuconsulto.click, passkeys.json beside users.json).
 // the earlier kv-backed verifier here used rp casuconsulto.click —
 // a credential for one rp cannot answer the other, so that path is
-// retired, not kept as a second registry.
+// retired, not kept as a second registry. rp compat (dec 20, 2026
+// oz rule: apex casuconsulto.click, residentKey required,
+// transports [internal, hybrid] end-to-end, shared store, no
+// per-device copy): the already-enrolled credential is bound to
+// the hardchats rp, so migrating rp server-side would break it
+// and force re-enroll; until bownser migrates (its own deploy,
+// not this relay), app.js forces residentKey required +
+// [internal, hybrid] on both ceremonies around the server-issued
+// rp, preserving the existing credential. tasks already runs the
+// apex rp + shared store. this handler only adopts the session.
 //
 // the browser runs the ceremony against bownser directly (cors
 // allowlist covers this origin) and gets back the same hmac session
