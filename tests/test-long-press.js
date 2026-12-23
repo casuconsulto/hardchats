@@ -104,7 +104,7 @@ function pointer(w, type, target, x, y, pointerType) {
         { ...msg('#alpha', 'ircd.chat', 'welcome to alpha'), type: 'topic' },
         msg('#alpha', 'ircd.chat', 'old stored topic'),
         { ...msg('#alpha', 'dave', 'joined'), type: 'join' },
-        { ...msg('#alpha', 'oz', 'my own words'), direction: 'out' }],
+        { ...msg('#alpha', 'oz', 'my own words'), direction: 'out', prefix: '@' }],
       '#beta': [msg('#beta', 'bob', 'beta msg')],
     },
   };
@@ -119,6 +119,16 @@ function pointer(w, type, target, x, y, pointerType) {
 
   check('setup: channel rows + message rows rendered',
     !!chanLi('#beta') && !!msgRow());
+
+  // own messages render under the real nick with role prefix, not "you"
+  const ownRow = [...doc.querySelectorAll('#log .msg.out')]
+    .find((r) => r.textContent.includes('my own words'));
+  check('own row: nick is oz, not you',
+    !!ownRow && ownRow.querySelector('.nick').textContent === 'oz',
+    ownRow && ownRow.textContent);
+  check('own row: role prefix shown like others',
+    !!ownRow && ownRow.querySelector('.mprefix') &&
+    ownRow.querySelector('.mprefix').textContent === '@');
 
   // --- long press a conversation row: same menu as right-click ----------
   pointer(w, 'pointerdown', chanLi('#beta'), 40, 100);

@@ -70,7 +70,8 @@ try { preserveFilename = localStorage.getItem('preserveFilename.v1') === '1'; } 
 // mounts the picker in the settings panel. chat code never reads
 // or writes theme state — it just renders in whatever vars
 // themes.css resolved.
-let selfNick = null;         // daemon nick, from the status pill — "you" in the user list
+let selfNick = null;         // daemon nick (lowercased, for comparisons)
+let selfNickDisplay = null;  // daemon nick as reported, for rendering own rows
 let usersUpdatedAt = null;   // ts of the user-list snapshot currently shown
 // channel a notification tap (or a ?channel= link) asked for, applied
 // once the app is actually showing a channel list — after login, if
@@ -966,8 +967,8 @@ function renderMessage(m) {
   row.className = 'msg' + (m.type === 'action' ? ' action' : '') + (m.direction === 'out' ? ' out' : '') + (SYS_TYPES.has(m.type) ? ' sys' : '');
   row.dataset.id = m.id;
   // tappable rows: an inbound chat row carries its author's nick, so a
-  // tap can mention them. system lines have no one to address, own
-  // rows are you, and mentioning yourself is never useful.
+  // tap can mention them. system lines have no one to address, and
+  // mentioning yourself is never useful.
   if (m.direction !== 'out' && !SYS_TYPES.has(m.type) && m.nick && m.nick !== selfNick && NICK_RE.test(m.nick)) row.dataset.nick = m.nick;
 
   const ts = document.createElement('span');
@@ -975,7 +976,13 @@ function renderMessage(m) {
   ts.textContent = fmtMsgTime(m.ts);
   const nick = document.createElement('span');
   nick.className = 'nick';
-  nick.textContent = m.direction === 'out' ? 'you' : m.nick;
+  // own rows render under the daemon nick like everyone else's
+  // (oz, dec 23 2026: not "you"). stored out rows carry the real
+  // nick; the optimistic pending row may not yet, so fall back to
+  // the status nick.
+  const displayNick = (m.nick && m.nick !== 'you') ? m.nick
+    : (selfNickDisplay || m.nick || '');
+  nick.textContent = displayNick;
   if (m.direction !== 'out' && !SYS_TYPES.has(m.type)) nick.style.color = nickColor(m.nick);
   const body = document.createElement('span');
   body.className = 'body';
@@ -983,14 +990,14 @@ function renderMessage(m) {
   // a message from an op reads @oz — parity with a normal irc client,
   // and the stored row keeps the role its author had when it arrived.
   // system lines stay plain: they describe the change itself.
-  const prefix = (m.direction !== 'out' && !SYS_TYPES.has(m.type) && m.prefix) ? m.prefix : '';
+  const prefix = (!SYS_TYPES.has(m.type) && m.prefix) ? m.prefix : '';
   // the body renders through the irc formatting parser: spans and
   // text nodes only, urls linkified per segment, colors intact.
   // an action's "* @nick" head is plain text in front of the
   // formatted body, so codes in the body never recolor the nick.
   const artLines = sanitizeArtLines(m.art_lines);
   if (m.type === 'action') {
-    body.appendChild(document.createTextNode(`* ${prefix}${m.nick} `));
+    body.appendChild(document.createTextNode(`* ${prefix}${displayNick} `));
     appendFormatted(body, m.text);
   } else if (artLines.length) {
     // a collapsed ansi art burst: the summary body is a link into
@@ -1081,7 +1088,7 @@ function appendMessages(msgs) {
     lastId = m.id;
     if (m.ts > lastTs) lastTs = m.ts;
     // an inbound message matching something you just sent is the daemon's
-    // echo of it, not a second message: drop the optimistic "you" row and
+    // echo of it, not a second message: drop the optimistic pending row and
     // render the echo in its place, under the nick that relayed it. the
     // echo is the confirmed copy, so it takes the row's spot.
     // matching is by channel + text only — the echo's timestamp comes
@@ -1104,7 +1111,7 @@ function appendMessages(msgs) {
 }
 
 function renderPending(p) {
-  const row = renderMessage({ id: p.id, ts: p.ts, type: p.kind === 'action' ? 'action' : 'message', channel: p.channel, nick: 'you', text: p.text, direction: 'out' });
+  const row = renderMessage({ id: p.id, ts: p.ts, type: p.kind === 'action' ? 'action' : 'message', channel: p.channel, nick: selfNickDisplay || 'oz', text: p.text, direction: 'out' });
   row.classList.add('pending');
   row.dataset.pending = p.id;
   logEl.appendChild(row);
@@ -1191,7 +1198,7 @@ function renderStatus(status) {
   if (!status) return;
   statusPill.className = 'pill ' + status.state;
   statusPill.textContent = '● ' + status.state;
-  if (status.nick) selfNick = status.nick.toLowerCase();
+  if (status.nick) { selfNick = status.nick.toLowerCase(); selfNickDisplay = status.nick; }
   const bits = [];
   if (status.nick) bits.push(status.nick);
   if (status.server) bits.push(status.server);
