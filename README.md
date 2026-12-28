@@ -94,3 +94,10 @@ before they reach the main site.
 
 - [docs/history.md](docs/history.md) — history, environment variables,
   passkey design, and deploy notes moved out of this readme
+
+## glossary
+
+| term | meaning |
+|---|---|
+| registry | the list of projects and their deploy manifests |
+| oz | the maintainer |
