@@ -1060,6 +1060,12 @@ function appendMessages(msgs) {
   // never badge it, and land at the bottom — opening a conversation
   // shows the latest message, always. later batches stick only when
   // already near the bottom, so reading history is never yanked.
+  // landed traffic supersedes local confirmation rows (command
+  // echoes, system answers): they were "queued" markers, not
+  // history, and must not re-anchor below newer messages.
+  if (!currentHistoryPending && msgs.some((m) => current && m.channel === current)) {
+    for (const row of logEl.querySelectorAll('.msg.ephemeral')) row.remove();
+  }
   const historyBatch = currentHistoryPending;
   const stick = historyBatch || nearBottom();
   currentHistoryPending = false;
@@ -1097,7 +1103,13 @@ function appendMessages(msgs) {
     // old, and the old ts-windowed match never fired). the previous
     // version removed the pending row AND skipped the echo, so the
     // message vanished until reload — that was the bug.
-    const pi = pending.findIndex((p) => p.channel === m.channel && p.text === m.text);
+    let pi = pending.findIndex((p) => p.channel === m.channel && p.text === m.text);
+    // echo text can come back transformed (mention strip, daemon
+    // formatting): an outbound echo in this channel still confirms
+    // the oldest pending row here, or it would sit dimmed forever.
+    if (pi < 0 && m.direction === 'out') {
+      pi = pending.findIndex((p) => p.channel === m.channel);
+    }
     if (pi >= 0) {
       const row = logEl.querySelector(`[data-pending="${pending[pi].id}"]`);
       if (row) row.remove();
@@ -1110,11 +1122,34 @@ function appendMessages(msgs) {
   if (unreadChanged) renderChannels();
 }
 
+function dropPending(p) {
+  const i = pending.findIndex((x) => x.id === p.id);
+  if (i >= 0) pending.splice(i, 1);
+  const row = logEl.querySelector(`[data-pending="${p.id}"]`);
+  if (row) row.remove();
+}
+function makeOptimistic(channel, text, kind) {
+  const optimistic = { id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), channel, text, kind: kind || 'message' };
+  pending.push(optimistic);
+  // render BEFORE the send resolves: the daemon echo can land
+  // during the await, and a row rendered after it appends below
+  // the landed message with nothing left to reconcile it
+  // (dec 28 2026: "_ queued: good bot" under landed "good bot").
+  if (channel === current) renderPending(optimistic);
+  return optimistic;
+}
 function renderPending(p) {
   const row = renderMessage({ id: p.id, ts: p.ts, type: p.kind === 'action' ? 'action' : 'message', channel: p.channel, nick: selfNickDisplay || 'oz', text: p.text, direction: 'out' });
   row.classList.add('pending');
   row.dataset.pending = p.id;
   logEl.appendChild(row);
+  // backstop: an accepted send whose echo never reconciles (missed
+  // event, archive-context hold) must not leave a stale queued row.
+  setTimeout(() => {
+    const i = pending.findIndex((x) => x.id === p.id);
+    if (i >= 0) pending.splice(i, 1);
+    row.remove();
+  }, 90000);
   emptyState.hidden = true;
   logEl.scrollTop = logEl.scrollHeight;
 }
@@ -1125,7 +1160,7 @@ function renderPending(p) {
 // nothing in the poll path ever removes a row that isn't pending.
 function renderCommandEcho(text) {
   const row = document.createElement('div');
-  row.className = 'msg sys cmd';
+  row.className = 'msg sys cmd ephemeral';
   const ts = document.createElement('span');
   ts.className = 'ts';
   ts.textContent = fmtTime(Date.now());
@@ -1142,7 +1177,7 @@ function renderCommandEcho(text) {
 // the command echo, no pending id, nothing removes it.
 function renderSystemRow(text) {
   const row = document.createElement('div');
-  row.className = 'msg sys cmd';
+  row.className = 'msg sys cmd ephemeral';
   const ts = document.createElement('span');
   ts.className = 'ts';
   ts.textContent = fmtTime(Date.now());
@@ -2275,11 +2310,8 @@ composer.addEventListener('submit', async (e) => {
       // outbox item carries the bare nick as its channel, and the
       // daemon privmsgs it with no further changes.
       openDm(nick);
-      if (await sendCurrent('message', text, nick)) {
-        const optimistic = { id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), channel: nick, text, kind: 'message' };
-        pending.push(optimistic);
-        renderPending(optimistic);
-      }
+      const optimistic = makeOptimistic(nick, text);
+      if (!(await sendCurrent('message', text, nick))) dropPending(optimistic);
       return;
     }
     if (!body.includes('\n') && /^\/part(?:\s+(.+))?$/.test(body)) {
@@ -2314,11 +2346,8 @@ composer.addEventListener('submit', async (e) => {
       // // escapes to a literal leading slash chat message.
       if (body.startsWith('//')) {
         const text = body.slice(1);
-        if (await sendCurrent('message', text, channel)) {
-          const optimistic = { id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), channel, text, kind: 'message' };
-          pending.push(optimistic);
-          renderPending(optimistic);
-        }
+        const optimistic = makeOptimistic(channel, text);
+        if (!(await sendCurrent('message', text, channel))) dropPending(optimistic);
         return;
       }
     }
@@ -2337,11 +2366,10 @@ composer.addEventListener('submit', async (e) => {
     let text = raw;
     if (body.startsWith('/me ')) { kind = 'action'; text = body.slice(4); }
     const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (lines.length && await sendCurrent(kind, text, channel)) {
-      for (const line of lines) {
-        const optimistic = { id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), channel, text: line, kind };
-        pending.push(optimistic);
-        renderPending(optimistic);
+    if (lines.length) {
+      const optimistics = lines.map((line) => makeOptimistic(channel, line, kind));
+      if (!(await sendCurrent(kind, text, channel))) {
+        for (const o of optimistics) dropPending(o);
       }
     }
   } finally {
@@ -2685,9 +2713,15 @@ async function uploadPendingFiles() {
     const text = await uploadFile(entry.file, (phase) => {
       if (phase === 'describing') body.textContent = 'describing ' + (entry.file.name || 'file') + '…';
     });
-    if (text) items.push({ entry, text, body });
+    if (text) {
+      // upload confirmation done its job; the pending message row
+      // is the confirmation now. never leave "uploading…" behind.
+      if (body.parentElement) body.parentElement.remove();
+      items.push({ entry, text, body });
+    }
     else {
       body.textContent = 'upload failed: ' + (entry.file.name || 'file');
+      if (body.parentElement) body.parentElement.classList.add('ephemeral');
       pendingFiles.push(entry);
     }
   }
@@ -2703,7 +2737,9 @@ async function uploadPendingFiles() {
 async function sendFileTexts(items, channel) {
   for (let i = 0; i < items.length; i++) {
     const { entry, text, body } = items[i];
+    const optimistic = makeOptimistic(channel, text);
     if (!(await sendCurrent('message', text, channel))) {
+      dropPending(optimistic);
       if (!authed) {
         for (let j = i; j < items.length; j++) pendingFiles.push(items[j].entry);
         renderPreview();
@@ -2714,9 +2750,6 @@ async function sendFileTexts(items, channel) {
       continue;
     }
     if (entry.url) URL.revokeObjectURL(entry.url);
-    const optimistic = { id: 'local-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8), ts: Date.now(), channel, text, kind: 'message' };
-    pending.push(optimistic);
-    renderPending(optimistic);
   }
   renderPreview();
 }
