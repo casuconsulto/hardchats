@@ -8,12 +8,11 @@
 //   GET  /harness/v1/models
 // nothing else: /usage and /quota stay box-local, unknown paths 404.
 //
-// why here: this relay already validates the passcode-session bearer
-// the deck holds ([bouncer] session, same check upload-token mint
-// uses), so auth is reused, not re-implemented. note authedUi() also
-// accepts BOUNCER_MCP_TOKEN; that token wraps irc messages/send and
-// must not spend inference quota, so this route checks the session
-// itself (cookie or bearer, _lib.verifySession) plus one dedicated
+// why here: this relay already validates the deck session bearer
+// ([bouncer] session), so auth is reused, not re-implemented. note
+// authedUi() also accepts BOUNCER_MCP_TOKEN; that token wraps irc
+// messages/send and must not spend inference quota, so this route
+// checks the deck bearer itself (_lib.verifySession) plus one dedicated
 // token, HARNESS_DECK_TOKEN, following the BOUNCER_MCP_TOKEN pattern
 // (dedicated so revoking deck inference touches neither the ui
 // session nor the daemon/mcp tokens). unauthenticated -> 401, no detail.
@@ -42,7 +41,7 @@
 //
 // caller headers are set here, never trusted from the client:
 // X-Harness-Client: casu-deck-prompt, X-Harness-User: HARNESS_USER
-// (default oz; the passcode session carries no identity). deck
+// (default oz; the deck session may carry no identity). deck
 // routing hints are forwarded harmlessly as headers for harness-side
 // routing: X-Prompt-Routing-Class (decision|chat|tool, validated,
 // anything else dropped) -> X-Harness-Routing-Class, and
@@ -58,19 +57,9 @@
 // is POST, OPTIONS (the toy surface); GET health/models stay
 // non-browser routes.
 //
-// POST /harness/auth (dec 18 2026, oz: "how do i get my bearer
-// token lol" — paste-token was bad ux): the toy login. body
-// {passcode} -> 200 {ok, token, exp}, the same session token
-// _auth.js mints as an HttpOnly cookie, returned in the body
-// because the cookie can never reach this route from a toy
-// origin (host-only, Path=/api/bouncer, SameSite=Strict; harness
-// is /harness on the api host). token-in-body is scoped to the
-// cors allowlist origins only (other origins: 403, no oracle
-// beyond that), attempts are capped with the completions caps
-// (per source ip), wrong passcode is the same generic 401.
-// passkey login is not wired here: the passkey routes are not
-// deployed on this host yet (404 live dec 18), so there is no
-// credential store this relay can verify against.
+// POST /harness/auth (toy passcode login) was removed in the
+// unified-auth cutover (slice 2): no passcode surface remains.
+// callers present a deck session bearer or HARNESS_DECK_TOKEN.
 //
 // errors are openai-shaped {error:{message,type,code,...}}, never
 // fake success: 401 unauthorized (no detail), 413 body_too_large,
@@ -103,13 +92,12 @@ function config() {
 
 // ------------------------------------------------------------- auth ---
 // returns a rate-limit key (hash of the presented credential, never
-// the credential itself) or null. session cookie, session bearer,
-// or the dedicated deck token.
+// the credential itself) or null. deck session bearer or the
+// dedicated deck token.
 function authKey(req) {
-  const cookies = lib.parseCookies(req);
-  if (lib.verifySession(cookies.bouncer_session)) {
-    return 'session:' + sha256(cookies.bouncer_session);
-  }
+  // deck bearer session or dedicated deck token only. the
+  // old bouncer_session cookie (passcode ui session) is
+  // never accepted.
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) return null;
   const presented = auth.slice(7).trim();
@@ -280,46 +268,7 @@ const ROUTES = {
 };
 const KNOWN_PATHS = new Set([
   ...Object.keys(ROUTES).map((k) => k.split(' ')[1]),
-  '/harness/auth',
 ]);
-
-// toy login: passcode -> session token in body (see header).
-// allowlisted origins only; attempt-capped per source ip.
-async function handleAuth(req, res, cfg, origin) {
-  if (!origin) return sendError(res, 403, 'forbidden', 'forbidden');
-  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '')
-    .split(',')[0].trim();
-  const key = 'auth:' + ip;
-  const cap = checkCaps(key, cfg, Date.now());
-  if (cap) {
-    return sendError(res, 429, cap.code,
-      `${cap.code}: ${cap.limit} attempts per ${cap.window}`,
-      { limit: cap.limit, window: cap.window });
-  }
-  recordDispatch(key, Date.now());
-  let raw;
-  try {
-    raw = await readBody(req, 4096);
-  } catch {
-    return sendError(res, 400, 'bad_request', 'could not read request body');
-  }
-  let payload;
-  try {
-    payload = JSON.parse(raw.toString('utf8'));
-  } catch {
-    return sendError(res, 400, 'bad_request', 'request body is not json');
-  }
-  if (!payload || !lib.passcodeMatches(payload.passcode)) {
-    return sendError(res, 401, 'unauthorized', 'unauthorized');
-  }
-  const exp = Date.now() + lib.SESSION_TTL_MS;
-  const token = lib.signSession(exp);
-  res.writeHead(200, {
-    'Content-Type': 'application/json',
-    'Cache-Control': 'no-store',
-  });
-  return res.end(JSON.stringify({ ok: true, token, exp }));
-}
 
 async function handleHarness(req, res, url) {
   const cfg = config();
@@ -343,13 +292,6 @@ async function handleHarness(req, res, url) {
     }
     res.writeHead(204);
     return res.end();
-  }
-  if (url.pathname === '/harness/auth') {
-    if (req.method !== 'POST') {
-      res.setHeader('Allow', 'POST');
-      return sendError(res, 405, 'method_not_allowed', 'method not allowed');
-    }
-    return handleAuth(req, res, cfg, origin);
   }
   const key = authKey(req);
   if (!key) return sendError(res, 401, 'unauthorized', 'unauthorized');

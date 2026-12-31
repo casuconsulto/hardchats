@@ -15,7 +15,7 @@ const POLL_HIDDEN_MS = 10000;
 
 const $ = (id) => document.getElementById(id);
 const loginView = $('loginView'), appView = $('appView');
-const loginForm = $('loginForm'), passcodeInput = $('passcode'), loginError = $('loginError');
+const loginError = $('loginError');
 const channelList = $('channelList'), logEl = $('log'), emptyState = $('emptyState');
 const userList = $('userList'), userCount = $('userCount'), userMeta = $('userMeta'), userEmpty = $('userEmpty');
 const usersPanel = $('usersPanel'), usersToggle = $('usersToggle');
@@ -193,8 +193,12 @@ async function sweepUnread() {
   renderChannels();
 }
 
+let csrfToken = '';
 async function api(path, opts) {
-  const res = await fetch(API + path, Object.assign({ credentials: 'same-origin' }, opts || {}));
+  const o = Object.assign({ credentials: 'same-origin' }, opts || {});
+  o.headers = Object.assign({}, o.headers || {},
+    csrfToken ? { 'x-csrf-token': csrfToken } : {});
+  const res = await fetch(API + path, o);
   let data = null;
   try { data = await res.json(); } catch { /* non-json body */ }
   return { res, data };
@@ -1320,8 +1324,8 @@ function showLogin() {
   dismissGhost(); dismissReply(); completeEnabled = false; completeToggle.checked = false;
   stopPolling();
   updateViewSwitch();
-  refreshPasskeyUi();
-  passcodeInput.focus();
+  const link = $('idpLoginLink');
+  if (link) link.focus();
 }
 
 function showApp() {
@@ -1338,10 +1342,14 @@ function showApp() {
   }
   focusComposer();
   initPush();
-  refreshPasskeyUi();
 }
 
 async function bootstrap() {
+  // unified-auth status: csrf for mutations + who we are.
+  try {
+    const { data } = await api('/auth');
+    if (data && data.logged_in) csrfToken = data.csrf || '';
+  } catch { /* status line will say so via the transport */ }
   if (transport === 'ws') {
     const ok = await bootstrapWs();
     if (ok) return;
@@ -3098,285 +3106,14 @@ joinForm.addEventListener('submit', async (e) => {
   if (await sendCurrent('join', '', target)) switchChannel(target);
 });
 
-loginForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  loginError.hidden = true;
-  const { res, data } = await api('/auth', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ passcode: passcodeInput.value }),
-  });
-  passcodeInput.value = '';
-  if (res.ok && data && data.ok) {
-    current = null;
-    bootstrap();
-  } else {
-    loginError.hidden = false;
-    passcodeInput.focus();
-  }
-});
+// unified auth: login is a plain link to /auth/login, which
+// redirects to auth.casuconsulto.click. no passcode form, no
+// per-host passkey ceremony on this surface anymore.
 
 logoutBtn.addEventListener('click', async () => {
   await api('/auth', { method: 'DELETE' });
   showLogin();
 });
-
-// ---------------------------------------------------------- passkey --
-// webauthn login alongside the passcode (oz, dec 17, 2026: passkey
-// everywhere a passcode is required, passcode stays fallback).
-// one design for irc (dec 18 audit): ceremony + credential registry
-// live in bownser only (api.casuconsulto.click/bownser/auth/passkey/*,
-// rp_id hardchats.casuconsulto.click; the preview host cannot run
-// ceremonies, passcode is the fallback there). rp compat (dec 20
-// 2026, oz passkey rule): the apex casuconsulto.click is the target
-// rp for every surface, but the credential already enrolled here is
-// bound to hardchats.casuconsulto.click and a credential for one rp
-// cannot answer another — migrating rp in bownser would break it
-// and force re-enroll, so this client keeps the server-issued rp
-// (compat) and fixes the cross-device shape around it: residentKey
-// required + transports [internal, hybrid] forced end-to-end below,
-// whatever the server options say, so desktop always offers the
-// phone-qr path and new enrollments are discoverable/synced. a
-// platform-bound non-synced desktop passkey still will not appear
-// on the phone — the copy says enroll once from the phone with a
-// synced provider; no per-device enrollment beyond that.
-// this client talks to bownser directly (its cors allowlist
-// covers this origin); after a login assertion bownser mints the
-// same session-token family this api signs, and /passkey/session
-// adopts it as the ui cookie. enroll/status are gated by a live
-// session bearer, fetched fresh from /bownser-token (ui-authed).
-// every failure here leaves the passcode path untouched.
-const passkeyLoginBtn = $('passkeyLoginBtn');
-const passkeyEnrollBtn = $('passkeyEnrollBtn');
-const passkeyStatus = $('passkeyStatus');
-function b64urlToBuf(s) {
-  const b64 = String(s).replace(/-/g, '+').replace(/_/g, '/');
-  const pad = b64.length % 4 ? '='.repeat(4 - (b64.length % 4)) : '';
-  const bin = atob(b64 + pad);
-  const buf = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-  return buf.buffer;
-}
-function bufToB64url(buf) {
-  const bytes = new Uint8Array(buf);
-  let bin = '';
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-// cross-device transports, always (oz dec 20 2026): internal =
-// this device, hybrid = phone qr / cable. dropping hybrid (the old
-// allow/exclude mapping did) is why a desktop-enrolled passkey
-// never showed as a phone option.
-function passkeyTransports(t) {
-  const out = ['internal', 'hybrid'];
-  for (const x of (Array.isArray(t) ? t : [])) {
-    if (typeof x === 'string' && !out.includes(x)) out.push(x);
-  }
-  return out;
-}
-function passkeySupported() {
-  return Boolean(window.PublicKeyCredential && navigator.credentials);
-}
-async function bwPasskey(path, opts) {
-  const res = await fetch(bwApiBase + path, Object.assign({
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: '{}',
-  }, opts || {}));
-  let data = null;
-  try { data = await res.json(); } catch { /* non-json body */ }
-  return { res, data };
-}
-async function freshBwToken() {
-  const { res, data } = await api('/bownser-token');
-  if (!res.ok || !data || !data.token) throw new Error('no session token');
-  if (data.apiBase) bwApiBase = data.apiBase;
-  return data.token;
-}
-async function refreshPasskeyUi() {
-  if (!passkeySupported()) {
-    if (passkeyStatus) passkeyStatus.textContent = 'passkey: not supported in this browser';
-    if (passkeyEnrollBtn) passkeyEnrollBtn.disabled = true;
-    return;
-  }
-  // login button shows only when a credential exists server-side;
-  // bownser options is unauthenticated and lists allow_credentials
-  // (empty = nobody enrolled yet).
-  try {
-    const { data } = await bwPasskey('/auth/passkey/options');
-    const enrolled = Boolean(data && data.ok &&
-      Array.isArray(data.allow_credentials) && data.allow_credentials.length);
-    if (passkeyLoginBtn) passkeyLoginBtn.hidden = !enrolled;
-    if (data && data.rp_id && location.hostname !== data.rp_id &&
-        passkeyStatus && !authed) {
-      passkeyStatus.textContent = 'passkey: prod host only (passcode here)';
-    }
-  } catch { if (passkeyLoginBtn) passkeyLoginBtn.hidden = true; }
-  if (authed && passkeyStatus) {
-    try {
-      const token = await freshBwToken();
-      const { data } = await bwPasskey('/auth/passkey/status', {
-        method: 'GET', body: undefined,
-        headers: { Authorization: 'Bearer ' + token },
-      });
-      passkeyStatus.textContent = data && data.ok
-        ? 'passkey: ' + data.count + ' enrolled'
-        : 'passkey: status unavailable';
-    } catch { passkeyStatus.textContent = 'passkey: status unavailable'; }
-  }
-}
-if (passkeyLoginBtn) passkeyLoginBtn.addEventListener('click', async () => {
-  loginError.hidden = true;
-  passkeyLoginBtn.disabled = true;
-  try {
-    const { data } = await bwPasskey('/auth/passkey/options');
-    if (!data || !data.ok || !data.allow_credentials.length) {
-      throw new Error('no passkey enrolled');
-    }
-    const cred = await navigator.credentials.get({
-      publicKey: {
-        challenge: b64urlToBuf(data.challenge),
-        rpId: data.rp_id,
-        allowCredentials: data.allow_credentials.map((c) => ({
-          type: 'public-key', id: b64urlToBuf(c.id),
-          transports: passkeyTransports(c.transports),
-        })),
-        timeout: data.timeout,
-        userVerification: data.user_verification || 'required',
-      },
-    });
-    if (!cred) throw new Error('no credential returned');
-    const { res, data: out } = await bwPasskey('/auth/passkey', {
-      body: JSON.stringify({
-        credential_id: bufToB64url(cred.rawId),
-        client_data_json: bufToB64url(cred.response.clientDataJSON),
-        authenticator_data: bufToB64url(cred.response.authenticatorData),
-        signature: bufToB64url(cred.response.signature),
-      }),
-    });
-    if (!res.ok || !out || !out.ok || !out.token) {
-      throw new Error('passkey login refused');
-    }
-    // adopt the bownser session as the ui cookie, then boot as usual
-    const adopted = await api('/passkey/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: out.token }),
-    });
-    if (!adopted.res.ok || !adopted.data || !adopted.data.ok) {
-      throw new Error('session adoption refused');
-    }
-    current = null;
-    bootstrap();
-  } catch {
-    loginError.textContent = 'passkey login failed — passcode still ' +
-      'works. if your passkey was enrolled on desktop and never ' +
-      'synced, it will not appear on your phone: sign in with the ' +
-      'passcode there and enroll once from the phone (synced), ' +
-      'then that one passkey works everywhere.';
-    loginError.hidden = false;
-  } finally {
-    passkeyLoginBtn.disabled = false;
-  }
-});
-if (passkeyEnrollBtn) passkeyEnrollBtn.addEventListener('click', async () => {
-  passkeyEnrollBtn.disabled = true;
-  try {
-    const token = await freshBwToken();
-    const auth = { Authorization: 'Bearer ' + token,
-      'Content-Type': 'application/json' };
-    const { res, data } = await bwPasskey('/auth/passkey/enroll/options',
-      { headers: auth });
-    if (!res.ok || !data || !data.ok) throw new Error('options refused');
-    if (passkeyStatus) passkeyStatus.textContent = 'passkey: approve on your device…';
-    const sel = data.authenticator_selection || {};
-    const cred = await navigator.credentials.create({
-      publicKey: {
-        challenge: b64urlToBuf(data.challenge),
-        rp: data.rp,
-        user: {
-          id: b64urlToBuf(data.user.id),
-          name: data.user.name,
-          displayName: data.user.display_name,
-        },
-        pubKeyCredParams: data.pub_key_cred_params,
-        timeout: data.timeout,
-        attestation: data.attestation || 'none',
-        excludeCredentials: (data.exclude_credentials || []).map((c) => ({
-          type: 'public-key', id: b64urlToBuf(c.id),
-          transports: passkeyTransports(c.transports),
-        })),
-        authenticatorSelection: {
-          // required, not the server's preferred: discoverable /
-          // synced is the whole point (oz dec 20 2026). sel kept
-          // for user_verification only.
-          residentKey: 'required',
-          requireResidentKey: true,
-          userVerification: sel.user_verification || 'required',
-        },
-      },
-    });
-    if (!cred) throw new Error('no credential returned');
-    const { res: res2, data: out } = await bwPasskey('/auth/passkey/enroll', {
-      headers: auth,
-      body: JSON.stringify({
-        credential_id: bufToB64url(cred.rawId),
-        attestation_object: bufToB64url(cred.response.attestationObject),
-        client_data_json: bufToB64url(cred.response.clientDataJSON),
-        // preserve transports end-to-end for the registry, unioned
-        // with the cross-device pair (server may ignore until it
-        // stores them; the login mapping above unions regardless).
-        transports: passkeyTransports(
-          cred.response.getTransports
-            ? (() => { try { return cred.response.getTransports(); }
-                       catch { return []; } })()
-            : []),
-      }),
-    });
-    if (!res2.ok || !out || !out.ok) throw new Error('enroll refused');
-    if (passkeyStatus) passkeyStatus.textContent =
-      'passkey: enrolled — one synced passkey works across devices; ' +
-      'no per-device enrollment (a non-synced desktop passkey is ' +
-      'the exception: enroll once from the phone instead)';
-    refreshPasskeyUi();
-  } catch {
-    if (passkeyStatus) passkeyStatus.textContent = 'passkey: enrollment failed — passcode unchanged';
-  } finally {
-    passkeyEnrollBtn.disabled = false;
-  }
-});
-
-// settings panel (⚙ in the header): holds the shared theme selector
-// (mounted by appearance.js). toggles open/closed, closes on a click
-// elsewhere or escape. clicks inside the panel (selector preview /
-// apply / cancel) don't close it. the inside test uses composedPath,
-// not contains(e.target): the selector re-renders on a theme-card
-// click, detaching the clicked node before the event bubbles here,
-// so contains() reads it as an outside click and the panel slammed
-// shut on every preview (caught in the dec 11 browser check).
-// composedPath is the path the event actually travelled, detached
-// nodes included.
-const settingsBtn = document.getElementById('settingsBtn');
-const settingsPanel = document.getElementById('settingsPanel');
-if (settingsBtn && settingsPanel) {
-  settingsBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    settingsPanel.hidden = !settingsPanel.hidden;
-  });
-  document.addEventListener('click', (e) => {
-    const path = e.composedPath ? e.composedPath() : [e.target];
-    if (!settingsPanel.hidden && !path.includes(settingsPanel) && e.target !== settingsBtn) settingsPanel.hidden = true;
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !settingsPanel.hidden) settingsPanel.hidden = true;
-  });
-}
-
-// a full page reload, for the home-screen web app, which has no
-// browser chrome and therefore no refresh button of its own. a real
-// reload, not a re-poll: it restarts the poll loop and re-fetches
-// everything, which is the point when the page has gone stale.
-refreshBtn.addEventListener('click', () => location.reload());
 
 // ------------------------------------------------------------ web push ---
 // web push (not the in-page Notification api — that one dies with the tab).

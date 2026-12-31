@@ -176,7 +176,7 @@ async function archiveTests() {
     await archiveHandler({
       method: 'GET',
       query: { mode: 'history', channel: '#tcpdirect' },
-      headers: { cookie: 'bouncer_session=' + session },
+      headers: { authorization: 'Bearer ' + session },
       url: '/api/bouncer/archive',
     }, res);
     check('archive: art_lines/is_art/burst_count pass through verbatim',

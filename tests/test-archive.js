@@ -81,7 +81,7 @@ function fakeReq(query, opts) {
     method: opts.method || 'GET',
     query,
     headers: Object.assign(
-      opts.noAuth ? {} : { cookie: 'bouncer_session=' + session },
+      opts.noAuth ? {} : { authorization: 'Bearer ' + session },
       opts.headers || {}),
     url: '/api/bouncer/archive',
   };

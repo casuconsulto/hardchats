@@ -18,8 +18,11 @@ oz's personal client, not a public service).
   a send worked
 - live updates over a websocket pub/sub transport, with an HTTP
   polling transport as a rollback path (`?transport=kv`)
-- passcode login, plus passkey (WebAuthn) login and enrollment;
-  the passcode stays as fallback
+- unified-auth login (auth.casuconsulto.click, oidc-lite;
+  scopes hardchats:irc:read/write + hardchats:accounts:admin,
+  principal -> irc account mapping server-side). no local
+  passcode or passkey ceremony; casu-deck la.irc bearer
+  sessions keep working until slice 3
 - web push notifications, image uploads (with optional, off-by-default
   image describing), and archive search over past messages
 - a large theme/font system: shared theme selector, self-hosted fonts,
@@ -40,9 +43,11 @@ daemon  --https--> POST /api/bouncer/ack           (confirm sent)
 the `/api/bouncer/*` routes are served by a small zero-dependency Node
 relay (`relay/server.js`, loopback only, behind the Caddy reverse
 proxy) dispatching to handler modules in `api/bouncer/`, backed by a
-direct SQLite store (`api/bouncer/_store.js`). passkey ceremonies and
-the credential registry live in the bownser daemon, not here; this repo
-only adopts the session the daemon mints.
+direct SQLite store (`api/bouncer/_store.js`). login is the
+oidc-lite client in `api/bouncer/_oidc.js` (`/auth/login` ->
+IdP, `/auth/callback` mints the 24h __Host- session);
+`/api/bouncer/bownser-token` exchanges it for a scoped
+bownser token for the caller's mapped account.
 
 ## structure
 

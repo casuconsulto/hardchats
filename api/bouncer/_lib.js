@@ -17,10 +17,11 @@
 //                              via mcp.casuconsulto.click/bouncer;
 //                              dedicated so revoking mcp access
 //                              touches neither daemon nor ui)
-//   BOUNCER_UI_PASSCODE      — ui passcode (plaintext, fallback)
-//   BOUNCER_UI_PASSCODE_HASH — sha256 hex of the passcode (preferred)
-//   BOUNCER_UI_SECRET        — hmac secret for session cookies (falls back
-//                              to the passcode hash, then the passcode)
+//   AUTH_CLIENT_HARDCHATS_SECRET — unified-auth client secret
+//                              (see _oidc.js for the full set)
+//   HARDCHATS_ACCOUNT_MAP    — json principal/username -> irc account
+//   BOUNCER_UI_SECRET        — hmac secret for deck session tokens
+//                              + pending-login cookie signing
 
 const crypto = require('crypto');
 
@@ -35,10 +36,10 @@ const MAX_EVENTS_PER_INGEST = 200;
 const MAX_USERS_PER_CHANNEL = 1000; // nicks kept in a user-list snapshot
 const MAX_LINES_PER_SEND = 20;    // lines one multiline /send may split into
 const MAX_BODY_BYTES = 256 * 1024;
-// 30 days, sliding: requireUi renews a session with under half
-// its ttl left, so daily use never re-asks the passcode; only
-// 30d idle expires (oz dec 27: daily re-entry was the bug).
-// must match bownser DefaultSessionTTL — one token shape.
+// deck session tokens: 30 days, sliding (requireUi renews a
+// deck bearer with under half its ttl left). must match
+// bownser DefaultSessionTTL — one token shape. web sessions
+// are unified-auth, 24h opaque (see _oidc.js).
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30d
 const ONLINE_MS = 60 * 1000;      // heartbeat fresher than this = online
 const STALE_MS = 5 * 60 * 1000;   // ... than this = stale, else offline
@@ -182,67 +183,69 @@ function parseCookies(req) {
 }
 
 function sessionSecret() {
-  return (
-    process.env.BOUNCER_UI_SECRET ||
-    process.env.BOUNCER_UI_PASSCODE_HASH ||
-    process.env.BOUNCER_UI_PASSCODE ||
-    ''
-  );
+  return process.env.BOUNCER_UI_SECRET || '';
 }
 
-function signSession(exp) {
-  const payload = Buffer.from(JSON.stringify({ v: 1, exp })).toString('base64url');
+// signSession mints a bownser-family token {v:1,exp[,user,
+// scopes,principal]}. deck tokens carry no scopes claim
+// (legacy full, slice 3 replaces); tokens minted for an
+// idp session carry its scopes so bownser enforces them.
+function signSession(exp, claims) {
+  const data = { v: 1, exp, ...(claims || {}) };
+  const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
   const sig = crypto.createHmac('sha256', sessionSecret()).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-// sessionExp returns a valid session token's expiry (ms), else 0.
-function sessionExp(token) {
-  if (!token || !sessionSecret()) return 0;
+// sessionClaims returns a valid deck/bownser token's claims, else null.
+function sessionClaims(token) {
+  if (!token || !sessionSecret()) return null;
   const [payload, sig] = String(token).split('.');
-  if (!payload || !sig) return 0;
+  if (!payload || !sig) return null;
   const want = crypto.createHmac('sha256', sessionSecret()).update(payload).digest('base64url');
-  if (!timingSafeEqual(sig, want)) return 0;
+  if (!timingSafeEqual(sig, want)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     return data.v === 1 && typeof data.exp === 'number' && data.exp > Date.now()
-      ? data.exp : 0;
+      ? data : null;
   } catch {
-    return 0;
+    return null;
   }
+}
+
+// sessionExp returns a valid session token's expiry (ms), else 0.
+function sessionExp(token) {
+  const data = sessionClaims(token);
+  return data ? data.exp : 0;
 }
 
 function verifySession(token) {
   return sessionExp(token) > 0;
 }
 
-// renewSession slides the ui session: under half the ttl left,
-// mint a fresh full-ttl token — Set-Cookie for cookie clients,
-// X-Session-Token/-Exp headers for bearer clients to persist.
-// a legacy 24h token renews on its first authed request after
-// deploy, so the upgrade itself never re-asks the passcode.
-// call only after auth succeeded; mcp/daemon tokens don't renew.
+// renewSession slides a DECK bearer session: under half the
+// ttl left, mint a fresh full-ttl token and hand it back in
+// X-Session-Token/-Exp headers for the deck to persist.
+// claims (user/scopes/principal) carry over. web idp
+// sessions never renew here (24h, then silent re-authorize);
+// mcp/daemon tokens don't renew.
 function renewSession(req, res) {
   if (!res || typeof res.setHeader !== 'function') return;
-  const now = Date.now();
-  const cookieExp = sessionExp(parseCookies(req).bouncer_session);
   const auth = req.headers.authorization || '';
-  const bearerExp = auth.startsWith('Bearer ')
-    ? sessionExp(auth.slice(7).trim()) : 0;
-  const exp = cookieExp || bearerExp;
-  if (!exp || exp - now >= SESSION_TTL_MS / 2) return;
+  if (!auth.startsWith('Bearer ')) return;
+  const claims = sessionClaims(auth.slice(7).trim());
+  if (!claims) return;
+  const now = Date.now();
+  if (claims.exp - now >= SESSION_TTL_MS / 2) return;
   const freshExp = now + SESSION_TTL_MS;
-  const token = signSession(freshExp);
-  if (cookieExp) res.setHeader('Set-Cookie', sessionCookie(token, req));
+  const { v, exp, ...rest } = claims;
+  const token = signSession(freshExp, rest);
   res.setHeader('X-Session-Token', token);
   res.setHeader('X-Session-Exp', String(freshExp));
 }
 
-function sessionCookie(token, req) {
-  const secure = isHttps(req) ? '; Secure' : '';
-  return `bouncer_session=${token}; HttpOnly; SameSite=Strict; Path=/api/bouncer; Max-Age=${SESSION_TTL_MS / 1000}${secure}`;
-}
-
+// the old passcode ui cookie (bouncer_session) is never
+// accepted; this only clears it from browsers that hold one.
 function clearSessionCookie(req) {
   const secure = isHttps(req) ? '; Secure' : '';
   return `bouncer_session=; HttpOnly; SameSite=Strict; Path=/api/bouncer; Max-Age=0${secure}`;
@@ -254,20 +257,50 @@ function isHttps(req) {
   return proto === 'https' || (!host.startsWith('localhost') && !host.startsWith('127.'));
 }
 
-// the ui session: cookie first, bearer session token as a fallback.
-// the dedicated mcp bearer (BOUNCER_MCP_TOKEN, held server-side by
-// casu-mcp) is also accepted here: messages/send/status are the
-// surface mcp wraps, and its token must be revocable without
-// touching the daemon token or oz's ui session.
-function authedUi(req) {
-  const cookies = parseCookies(req);
-  if (verifySession(cookies.bouncer_session)) return true;
+// identity resolves who a request acts as, or null:
+//   idp   — unified-auth web session cookie (principal,
+//           username, mapped irc account, scopes, csrf)
+//   deck  — casu-deck la.irc bearer session token, the hmac
+//           {v:1,exp[,user]} family (evidence: relay/harness.js
+//           + bownser apiserver verify the same shape; slice 3
+//           replaces it). bearer only: the same token as a
+//           bouncer_session COOKIE is the old passcode ui
+//           session and is never accepted.
+//   mcp   — BOUNCER_MCP_TOKEN machine bearer, default account,
+//           irc read/write. stays (machine tokens are not
+//           passcode surfaces).
+function identity(req) {
+  const oidc = require('./_oidc');
+  const sess = oidc.sessionFrom(req);
+  if (sess) return { kind: 'idp', ...sess };
   const auth = req.headers.authorization || '';
-  if (!auth.startsWith('Bearer ')) return false;
+  if (!auth.startsWith('Bearer ')) return null;
   const presented = auth.slice(7).trim();
-  if (verifySession(presented)) return true;
+  const claims = sessionClaims(presented);
+  if (claims) {
+    return {
+      kind: 'deck',
+      principal: claims.principal || 'deck',
+      username: claims.user || oidc.defaultAccount(),
+      account: claims.user || oidc.defaultAccount(),
+      scopes: Array.isArray(claims.scopes)
+        ? claims.scopes
+        : [oidc.SCOPE_READ, oidc.SCOPE_WRITE, oidc.SCOPE_ADMIN],
+    };
+  }
   const mcpToken = process.env.BOUNCER_MCP_TOKEN || '';
-  return Boolean(mcpToken) && timingSafeEqual(presented, mcpToken);
+  if (mcpToken && timingSafeEqual(presented, mcpToken)) {
+    return {
+      kind: 'mcp', principal: 'mcp', username: oidc.defaultAccount(),
+      account: oidc.defaultAccount(),
+      scopes: [oidc.SCOPE_READ, oidc.SCOPE_WRITE],
+    };
+  }
+  return null;
+}
+
+function authedUi(req) {
+  return identity(req) !== null;
 }
 
 function authedDaemon(req) {
@@ -278,28 +311,50 @@ function authedDaemon(req) {
   return timingSafeEqual(auth.slice(7).trim(), token);
 }
 
-function requireUi(req, res) {
-  if (authedUi(req)) { renewSession(req, res); return true; }
-  sendError(res, 401, 'unauthorized');
-  return false;
+// requireUi gates a ui handler. scope defaults to irc read;
+// mutations pass irc write. idp cookie mutations need the
+// csrf token (bearer kinds are not cookie-ambient, exempt).
+// the kv store is the default account's data: a member
+// mapped to another account is refused here (403) rather
+// than shown/acting on the default account's channels —
+// their surface is the bownser api (bownser-token passes
+// anyAccount). accounts:admin may act on the default data.
+// sets req.identity on success.
+function requireUi(req, res, scope, opts) {
+  const oidc = require('./_oidc');
+  const want = scope || oidc.SCOPE_READ;
+  const id = identity(req);
+  if (!id) {
+    sendError(res, 401, 'unauthorized');
+    return false;
+  }
+  if (!oidc.hasScope(id.scopes, want)) {
+    oidc.audit(id.principal, want, 'denied');
+    sendError(res, 403, 'missing scope ' + want);
+    return false;
+  }
+  if (id.kind === 'idp' && req.method && req.method !== 'GET'
+    && !timingSafeEqual(req.headers['x-csrf-token'] || '', id.csrf || '')) {
+    oidc.audit(id.principal, want, 'csrf-denied');
+    sendError(res, 403, 'csrf token required');
+    return false;
+  }
+  const anyAccount = opts && opts.anyAccount;
+  if (!anyAccount && id.account !== oidc.defaultAccount()
+    && !id.scopes.includes(oidc.SCOPE_ADMIN)) {
+    oidc.audit(id.principal, want, `wrong-account:${id.account}`);
+    sendError(res, 403, 'account data lives in the bownser api');
+    return false;
+  }
+  req.identity = id;
+  if (id.kind === 'deck') renewSession(req, res);
+  return true;
 }
 
 function requireDaemon(req, res) {
   if (authedDaemon(req)) return true;
   sendError(res, 401, 'unauthorized');
   return false;
-}
-
-function passcodeMatches(passcode) {
-  if (typeof passcode !== 'string' || !passcode) return false;
-  const hash = process.env.BOUNCER_UI_PASSCODE_HASH;
-  if (hash) {
-    const digest = crypto.createHash('sha256').update(passcode).digest('hex');
-    return timingSafeEqual(digest, hash.toLowerCase());
-  }
-  const plain = process.env.BOUNCER_UI_PASSCODE || '';
-  if (!plain) return false;
-  return timingSafeEqual(passcode, plain);
 }
 
 // ------------------------------------------------------- validation ---
@@ -555,8 +610,8 @@ module.exports = {
   UI_CHANNELS_KEY, DEFAULT_CHANNEL,
   kv, kvPipeline, kvConfigured, kvGeneration, kvWait,
   sendJson, sendError, readJson, queryOf,
-  timingSafeEqual, parseCookies, signSession, verifySession, sessionExp, renewSession,
-  sessionCookie, clearSessionCookie, isHttps,
-  authedUi, authedDaemon, requireUi, requireDaemon, passcodeMatches,
+  timingSafeEqual, parseCookies, signSession, verifySession, sessionExp, sessionClaims, renewSession,
+  clearSessionCookie, isHttps,
+  identity, authedUi, authedDaemon, requireUi, requireDaemon,
   normalizeChannel, normalizeConversation, isDm, channelKey, usersKey, validNick, cleanText, stripIrcFormatting, normalizeArtLines, newId, normalizeEvent, normalizeUsers, normalizeTs, statusOf,
 };

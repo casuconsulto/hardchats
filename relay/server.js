@@ -26,8 +26,9 @@ const path = require('node:path');
 const ROOT = path.resolve(process.env.HARDCHATS_ROOT || path.join(__dirname, '..'));
 const [HOST, PORT] = (process.env.HARDCHATS_LISTEN || '127.0.0.1:8027').split(':');
 const router = require(path.join(ROOT, 'api', 'bouncer', 'router.js'));
+const oidc = require(path.join(__dirname, '..', 'api', 'bouncer', '_oidc.js'));
 // casu-deck prompt -> 343-harness (dec 16 2026): /harness/* lives in
-// this relay because it already validates the passcode session the
+// this relay because it already validates the deck session the
 // deck holds. see relay/harness.js.
 const { handleHarness } = require(path.join(__dirname, 'harness.js'));
 
@@ -49,7 +50,6 @@ const ROUTES = {
   '/api/bouncer/push/subscribe': ['push-subscribe'],
   '/api/bouncer/push/unsubscribe': ['push-unsubscribe'],
   '/api/bouncer/bownser-token': ['bownser-token'],
-  '/api/bouncer/passkey/session': ['passkey-session'],
 };
 
 // ---------------------------------------------------------------- http
@@ -157,6 +157,20 @@ const server = http.createServer((req, res) => {
       }
       res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       res.end(text);
+    });
+  }
+  // unified-auth login flow (see api/bouncer/_oidc.js):
+  // /auth/login -> IdP, /auth/callback mints the session.
+  if (url.pathname === '/auth/login' && req.method === 'GET') {
+    return oidc.handleLogin(req, shimRes(res));
+  }
+  if (url.pathname === '/auth/callback' && req.method === 'GET') {
+    return oidc.handleCallback(req, shimRes(res)).catch((err) => {
+      console.error('auth callback error', err && err.message);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      }
+      if (!res.writableEnded) res.end(JSON.stringify({ ok: false, error: 'internal error' }));
     });
   }
   if (url.pathname.startsWith('/api/bouncer/') || url.pathname === '/api/bouncer') {

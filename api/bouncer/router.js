@@ -7,7 +7,7 @@
 // the route param. the public urls never change:
 // /api/bouncer/ingest, /messages, /users, /send, /outbox, /ack, /auth,
 // /status, /archive, /prune, /push/config, /push/subscribe,
-// /push/unsubscribe, /passkey/session all still answer at their
+// /push/unsubscribe all still answer at their
 // own urls, so the daemon and the ui need no changes.
 // /api/bouncer/push/test is gone entirely (removed dec 9, 2026 —
 // oz: not necessary): it 404s now, and the ui no longer offers it.
@@ -35,12 +35,6 @@ const HANDLERS = {
   'push-config': require('./_push-config'),
   'push-subscribe': require('./_push-subscribe'),
   'push-unsubscribe': require('./_push-unsubscribe'),
-  // passkey ceremony + registry live in bownser (rp
-  // hardchats.casuconsulto.click, compat for the enrolled
-  // credential; cross-device shape forced in app.js — see
-  // _passkey-session.js). this only adopts the minted session
-  // as the ui cookie.
-  'passkey-session': require('./_passkey-session'),
 };
 
 module.exports = async (req, res) => {

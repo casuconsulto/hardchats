@@ -36,9 +36,8 @@ async function main() {
     r = await fetch(base + '/api/bouncer/.deploy-token');
     check('token route serves token text',
       r.status === 200 && (await r.text()) === 'hardchats-testtoken\n');
-    // passkey ceremony lives in bownser now; probe the remaining
-    // session-adoption route (stub router answers 200 on dispatch)
-    r = await fetch(base + '/api/bouncer/passkey/session', { method: 'POST' });
+    // api routes dispatch to the router (stub answers 200)
+    r = await fetch(base + '/api/bouncer/status');
     check('api routes still dispatch to router', r.status === 200);
   } finally {
     child.kill();

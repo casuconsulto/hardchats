@@ -21,7 +21,7 @@ module.exports = async (req, res) => {
     res.setHeader('Allow', 'GET');
     return lib.sendError(res, 405, 'method not allowed');
   }
-  if (!lib.requireUi(req, res)) return;
+  if (!lib.requireUi(req, res, require('./_oidc').SCOPE_WRITE)) return;
   const secret = process.env.UPLOAD_TOKEN_SECRET || '';
   if (!secret) return lib.sendError(res, 503, 'upload token secret not configured');
   const exp = Math.floor(Date.now() / 1000) + TOKEN_TTL_S;

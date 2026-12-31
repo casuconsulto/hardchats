@@ -26,7 +26,7 @@ module.exports = async (req, res) => {
     res.setHeader('Allow', 'POST');
     return lib.sendError(res, 405, 'method not allowed');
   }
-  if (!lib.requireUi(req, res)) return;
+  if (!lib.requireUi(req, res, require('./_oidc').SCOPE_WRITE)) return;
   if (!lib.kvConfigured()) return lib.sendError(res, 503, 'kv not configured');
 
   let body;
