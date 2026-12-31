@@ -276,6 +276,10 @@ function identity(req) {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) return null;
   const presented = auth.slice(7).trim();
+  const dev = require('./_devicejwt').verifyDeviceToken(presented);
+  if (dev) return { kind: 'device', principal: dev.principal,
+    username: oidc.defaultAccount(), account: oidc.defaultAccount(),
+    scopes: dev.scopes, device_id: dev.device_id };
   const claims = sessionClaims(presented);
   if (claims) {
     return {
