@@ -161,10 +161,10 @@ const server = http.createServer((req, res) => {
   }
   // unified-auth login flow (see api/bouncer/_oidc.js):
   // /auth/login -> IdP, /auth/callback mints the session.
-  if (url.pathname === '/auth/login' && req.method === 'GET') {
+  if ((url.pathname === '/auth/login' || url.pathname === '/api/bouncer/auth/login') && req.method === 'GET') {
     return oidc.handleLogin(req, shimRes(res));
   }
-  if (url.pathname === '/auth/callback' && req.method === 'GET') {
+  if ((url.pathname === '/auth/callback' || url.pathname === '/api/bouncer/auth/callback') && req.method === 'GET') {
     return oidc.handleCallback(req, shimRes(res)).catch((err) => {
       console.error('auth callback error', err && err.message);
       if (!res.headersSent) {
