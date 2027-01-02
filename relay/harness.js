@@ -1,5 +1,6 @@
-// relay/harness.js — casu-deck prompt -> 343-harness route, dec 16 2026.
-// spec: laplaya-remote/docs/prompt-harness.md (api route section).
+// relay/harness.js — 343-harness api route (api.casuconsulto.click).
+// dec 16 2026 as casu-deck prompt route; jan 2 2027 auth replaced:
+// unified-auth api tokens only (oz call, drop-same-pass).
 //
 // public surface (api.casuconsulto.click, caddy handle /harness* ->
 // this relay on 127.0.0.1:8027):
@@ -8,69 +9,62 @@
 //   GET  /harness/v1/models
 // nothing else: /usage and /quota stay box-local, unknown paths 404.
 //
-// why here: this relay already validates the deck session bearer
-// ([bouncer] session), so auth is reused, not re-implemented. note
-// authedUi() also accepts BOUNCER_MCP_TOKEN; that token wraps irc
-// messages/send and must not spend inference quota, so this route
-// checks the deck bearer itself (_lib.verifySession) plus one dedicated
-// token, HARNESS_DECK_TOKEN, following the BOUNCER_MCP_TOKEN pattern
-// (dedicated so revoking deck inference touches neither the ui
-// session nor the daemon/mcp tokens). unauthenticated -> 401, no detail.
+// auth: bearer is a unified-auth api token minted in
+// auth.casuconsulto.click/account (named service principal,
+// enumerated scopes). every request introspects at the issuer as
+// this relay's own client (AUTH_CLIENT_ID hardchats +
+// AUTH_CLIENT_HARDCHATS_SECRET, already in relay.env for the
+// bouncer oidc client; introspect accepts api tokens presented to
+// any authenticated resource client). scope harness:inference:use
+// required; same-length segment wildcards (harness:inference:*,
+// harness:*:use) accepted, *:* never honored here. inactive /
+// expired / revoked / wrong scope -> 401 unauthorized, no detail.
+// issuer unreachable or relay unconfigured -> 503 auth_unavailable
+// (fail closed, never a local fallback). dropped jan 2 2027: deck
+// session bearer (verifySession) and shared HARNESS_DECK_TOKEN —
+// casu-deck prompt dispatch and the cors toy callers break until
+// they present a minted harness:inference:use token.
 //
-// upstream: HARNESS_UPSTREAM_URL, default http://127.0.0.1:8085 (the
-// harness loopback bind). in production the harness lives on the
-// cloud box while this relay lives on the ec2 api host, so the env
-// points at https://cloud.casuconsulto.click/harness — a caddy leg
-// on the cloud box, handle_path /harness* -> 127.0.0.1:8085, locked
-// to the api host's source ip. the api route stays the only door;
-// the cloud leg answers 404 to everyone else. if the harness ever
-// moves onto the api host, drop the env back to the loopback default.
+// upstream: HARNESS_UPSTREAM_URL, default http://127.0.0.1:18085
+// (ec2 harness.service loopback; the cloudzy leg died with the
+// migration). relay sends the harness operator bearer server-side
+// (HARNESS_API_TOKEN env), never the caller's token.
 //
-// caps (all env config, conservative defaults; this route spends
-// provider quota):
+// caps (env config; this route spends provider quota). defaults
+// raised jan 2 2027 for operator-class callers — tacitus
+// inference, not oz law, tune by env:
 //   HARNESS_MAX_BODY_BYTES   262144  request body cap -> 413
 //   HARNESS_MAX_TOKENS_CAP   4096    max_tokens clamped to this
 //                                    (absent -> set to the cap;
 //                                    clamped -> X-Harness-Max-Tokens-Capped)
-//   HARNESS_RATE_PER_MIN     6       completions/min per credential -> 429
-//   HARNESS_DAILY_CAP        200     completions/day per credential -> 429
-//   HARNESS_TIMEOUT_MS       180000  upstream timeout -> 504 (sized for
-//                                    local-ollama cold load, per spec)
-// counters are in-memory: a relay restart resets them. they are a
-// spend guard, not accounting — the harness ledger is accounting.
+//   HARNESS_RATE_PER_MIN     30      completions/min per principal -> 429
+//   HARNESS_DAILY_CAP        2000    completions/day per principal -> 429
+//   HARNESS_TIMEOUT_MS       180000  upstream timeout -> 504
+// counters key on the introspected principal (sub), in-memory: a
+// relay restart resets them. spend guard, not accounting — the
+// harness ledger is accounting.
 //
 // caller headers are set here, never trusted from the client:
-// X-Harness-Client: casu-deck-prompt, X-Harness-User: HARNESS_USER
-// (default oz; the deck session may carry no identity). deck
-// routing hints are forwarded harmlessly as headers for harness-side
-// routing: X-Prompt-Routing-Class (decision|chat|tool, validated,
+// X-Harness-Client: api:<introspected client_id>,
+// X-Harness-User: <principal sub>. routing hints forwarded as
+// headers: X-Prompt-Routing-Class (decision|chat|tool, validated,
 // anything else dropped) -> X-Harness-Routing-Class, and
 // X-Prompt-Local-First (true|1) -> X-Harness-Local-First: true.
 //
 // cors (oz approved dec 18 2026): browser toys call this route
-// cross-origin, so preflight must answer without auth and actual
-// responses (success AND error, so the browser can read the
-// failure) carry access-control-allow-origin — for an exact
-// allowlist only, no wildcard: the suno-art-dice toy origin and
-// its github pages mirror. auth/caps unchanged: cors is not a
-// credential, completions still require the bearer. allow-methods
-// is POST, OPTIONS (the toy surface); GET health/models stay
-// non-browser routes.
-//
-// POST /harness/auth (toy passcode login) was removed in the
-// unified-auth cutover (slice 2): no passcode surface remains.
-// callers present a deck session bearer or HARNESS_DECK_TOKEN.
+// cross-origin, so preflight answers without auth and actual
+// responses carry access-control-allow-origin — exact allowlist
+// only, no wildcard. cors is not a credential; completions still
+// require a scoped api token.
 //
 // errors are openai-shaped {error:{message,type,code,...}}, never
-// fake success: 401 unauthorized (no detail), 413 body_too_large,
-// 429 rate_cap|daily_cap naming the cap, 400 bad_request /
-// streaming_not_supported (no streaming in v1), 502
+// fake success: 401 unauthorized, 503 auth_unavailable, 413
+// body_too_large, 429 rate_cap|daily_cap naming the cap, 400
+// bad_request / streaming_not_supported (no streaming in v1), 502
 // harness_unavailable, 504 harness_timeout with elapsed_ms.
 // provider/harness errors pass through with their status and body;
 // a non-json upstream error is wrapped with a truncated summary.
 'use strict';
-const crypto = require('node:crypto');
-const lib = require('../api/bouncer/_lib');
 
 function envInt(name, fallback) {
   const n = Number(process.env[name]);
@@ -79,39 +73,69 @@ function envInt(name, fallback) {
 
 function config() {
   return {
-    upstream: (process.env.HARNESS_UPSTREAM_URL || 'http://127.0.0.1:8085').replace(/\/$/, ''),
-    user: process.env.HARNESS_USER || 'oz',
+    upstream: (process.env.HARNESS_UPSTREAM_URL || 'http://127.0.0.1:18085').replace(/\/$/, ''),
     upstreamToken: (process.env.HARNESS_API_TOKEN || '').trim(),
+    issuer: (process.env.AUTH_ISSUER || 'https://auth.casuconsulto.click').replace(/\/$/, ''),
+    clientId: process.env.AUTH_CLIENT_ID || 'hardchats',
+    clientSecret: process.env.AUTH_CLIENT_SECRET
+      || (process.env.AUTH_CLIENT_ID === 'hardchats-preview'
+        ? process.env.AUTH_CLIENT_HARDCHATS_PREVIEW_SECRET
+        : process.env.AUTH_CLIENT_HARDCHATS_SECRET)
+      || '',
     maxBody: envInt('HARNESS_MAX_BODY_BYTES', 262144),
     maxTokensCap: envInt('HARNESS_MAX_TOKENS_CAP', 4096),
-    ratePerMin: envInt('HARNESS_RATE_PER_MIN', 6),
-    dailyCap: envInt('HARNESS_DAILY_CAP', 200),
+    ratePerMin: envInt('HARNESS_RATE_PER_MIN', 30),
+    dailyCap: envInt('HARNESS_DAILY_CAP', 2000),
     timeoutMs: envInt('HARNESS_TIMEOUT_MS', 180000),
   };
 }
 
 // ------------------------------------------------------------- auth ---
-// returns a rate-limit key (hash of the presented credential, never
-// the credential itself) or null. deck session bearer or the
-// dedicated deck token.
-function authKey(req) {
-  // deck bearer session or dedicated deck token only. the
-  // old bouncer_session cookie (passcode ui session) is
-  // never accepted.
-  const auth = req.headers.authorization || '';
-  if (!auth.startsWith('Bearer ')) return null;
-  const presented = auth.slice(7).trim();
-  if (!presented) return null;
-  if (lib.verifySession(presented)) return 'session:' + sha256(presented);
-  const deckToken = process.env.HARNESS_DECK_TOKEN || '';
-  if (deckToken && lib.timingSafeEqual(presented, deckToken)) {
-    return 'deck-token';
+const REQUIRED_SCOPE = 'harness:inference:use';
+
+// same-length segment wildcard match (estate scopeAllowed shape),
+// minus *:* — inference spend never rides a wildcard-everything.
+function scopeGranted(granted, wanted) {
+  const w = wanted.split(':');
+  for (const g of granted || []) {
+    const gp = String(g).split(':');
+    if (gp.length !== w.length) continue;
+    if (gp.every((seg, i) => seg === '*' || seg === w[i])) return true;
   }
-  return null;
+  return false;
 }
 
-function sha256(s) {
-  return crypto.createHash('sha256').update(String(s)).digest('hex').slice(0, 16);
+// bearer -> introspection at the issuer. returns
+// {principal, clientId} or {error: 401|503}. introspect shape
+// (deploy-budget auth index.js): {active, sub, client_id, scope
+// (space-joined), exp, iat, token_type} or {active:false}.
+async function authenticate(req, cfg) {
+  const auth = req.headers.authorization || '';
+  if (!auth.startsWith('Bearer ')) return { error: 401 };
+  const presented = auth.slice(7).trim();
+  if (!presented) return { error: 401 };
+  if (!cfg.clientSecret) return { error: 503 };
+  let data;
+  try {
+    const r = await fetch(`${cfg.issuer}/introspect`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        token: presented,
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!r.ok) return { error: 503 };
+    data = await r.json();
+  } catch {
+    return { error: 503 };
+  }
+  if (!data || data.active !== true || !data.sub) return { error: 401 };
+  const scopes = String(data.scope || '').split(/\s+/).filter(Boolean);
+  if (!scopeGranted(scopes, REQUIRED_SCOPE)) return { error: 401 };
+  return { principal: String(data.sub), clientId: String(data.client_id || 'api') };
 }
 
 // ------------------------------------------------------------- caps ---
@@ -190,10 +214,10 @@ function readBody(req, maxBody) {
   });
 }
 
-function upstreamHeaders(req, cfg) {
+function upstreamHeaders(req, cfg, caller) {
   const headers = {
-    'X-Harness-Client': 'casu-deck-prompt',
-    'X-Harness-User': cfg.user,
+    'X-Harness-Client': 'api:' + caller.clientId,
+    'X-Harness-User': caller.principal,
   };
   if (cfg.upstreamToken) headers['Authorization'] = 'Bearer ' + cfg.upstreamToken;
   const cls = String(req.headers['x-prompt-routing-class'] || '').toLowerCase();
@@ -209,14 +233,14 @@ function upstreamHeaders(req, cfg) {
   return headers;
 }
 
-async function proxy(req, res, cfg, upstreamPath, body, extraHeaders) {
+async function proxy(req, res, cfg, caller, upstreamPath, body, extraHeaders) {
   const started = Date.now();
   const timeoutMs = req.method === 'GET' ? Math.min(cfg.timeoutMs, 30000) : cfg.timeoutMs;
   let upstream;
   try {
     upstream = await fetch(cfg.upstream + upstreamPath, {
       method: req.method,
-      headers: Object.assign(upstreamHeaders(req, cfg), extraHeaders || {}),
+      headers: Object.assign(upstreamHeaders(req, cfg, caller), extraHeaders || {}),
       body: body === undefined ? undefined : body,
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -293,8 +317,12 @@ async function handleHarness(req, res, url) {
     res.writeHead(204);
     return res.end();
   }
-  const key = authKey(req);
-  if (!key) return sendError(res, 401, 'unauthorized', 'unauthorized');
+  const caller = await authenticate(req, cfg);
+  if (caller.error === 503) {
+    return sendError(res, 503, 'auth_unavailable', 'auth unavailable');
+  }
+  if (caller.error) return sendError(res, 401, 'unauthorized', 'unauthorized');
+  const key = 'principal:' + caller.principal;
   if (!KNOWN_PATHS.has(url.pathname)) {
     return sendError(res, 404, 'not_found', 'unknown harness route');
   }
@@ -303,7 +331,7 @@ async function handleHarness(req, res, url) {
     res.setHeader('Allow', url.pathname.endsWith('completions') ? 'POST' : 'GET');
     return sendError(res, 405, 'method_not_allowed', 'method not allowed');
   }
-  if (req.method === 'GET') return proxy(req, res, cfg, upstreamPath);
+  if (req.method === 'GET') return proxy(req, res, cfg, caller, upstreamPath);
 
   // POST completions: body cap, shape, token cap, dispatch caps.
   let raw;
@@ -344,7 +372,7 @@ async function handleHarness(req, res, url) {
       { limit: cap.limit, window: cap.window });
   }
   recordDispatch(key, Date.now());
-  return proxy(req, res, cfg, upstreamPath, JSON.stringify(payload), extraHeaders);
+  return proxy(req, res, cfg, caller, upstreamPath, JSON.stringify(payload), extraHeaders);
 }
 
 module.exports = { handleHarness, config, _caps: { minuteHits, dayHits } };
